@@ -1,32 +1,22 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
-SPSS Modeler clemb.exe を実行するMCPサーバー
+SPSS Modeler clemb.exe を実行する MCP サーバー (mcp v2 / FastMCP)
 """
 import asyncio
 import subprocess
 import functools
-import json
-import sys
 import os
+import tempfile
 from typing import Any
-from mcp.server import Server
-from mcp.types import Tool, TextContent
+
+from mcp.server.mcpserver import MCPServer as FastMCP
 from .config import get_config
 
-# MCPサーバーのインスタンスを作成
-app = Server("spss-modeler-clemb")
+mcp = FastMCP("spss-modeler-clemb")
 
 
 def _get_server_config(arguments: dict, config) -> dict:
-    """サーバー設定を取得する共通ヘルパー関数
-
-    Args:
-        arguments: ツールの引数辞書
-        config: 設定オブジェクト
-
-    Returns:
-        サーバー設定を含む辞書
-    """
+    """サーバー設定を取得するヘルパー関数"""
     return config.get_server_config(
         hostname=arguments.get("hostname"),
         port=arguments.get("port"),
@@ -36,121 +26,52 @@ def _get_server_config(arguments: dict, config) -> dict:
     )
 
 
-@app.list_tools()
-async def list_tools() -> list[Tool]:
-    """利用可能なツールのリストを返す"""
-    return [
-        Tool(
-            name="execute_clemb",
-            description="SPSS Modelerのclemb.exeを実行します。ストリームファイル、スクリプト、またはその両方を実行できます",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "stream_file": {
-                        "type": "string",
-                        "description": "実行するSPSS Modelerストリームファイル(.str)のパス（オプション）"
-                    },
-                    "script": {
-                        "type": "string",
-                        "description": "実行するSPSS Modelerスクリプト（オプション）。script_fileと同時に指定できません"
-                    },
-                    "script_file": {
-                        "type": "string",
-                        "description": "実行するSPSS Modelerスクリプトファイル(.py)のパス（オプション）。scriptと同時に指定できません"
-                    },
-                    "hostname": {
-                        "type": "string",
-                        "description": "SPSS Modelerサーバーのホスト名（オプション）。指定するとサーバーモードで実行されます"
-                    },
-                    "port": {
-                        "type": "integer",
-                        "description": "SPSS Modelerサーバーのポート番号（オプション）"
-                    },
-                    "username": {
-                        "type": "string",
-                        "description": "SPSS Modelerサーバーのユーザー名（オプション）"
-                    },
-                    "password": {
-                        "type": "string",
-                        "description": "SPSS Modelerサーバーのパスワード（オプション）"
-                    },
-                    "server_directory": {
-                        "type": "string",
-                        "description": "SPSS Modelerサーバーのデータディレクトリ（オプション）。サーバーモードでのデータファイルの場所を指定します"
-                    },
-                    "parameters": {
-                        "type": "object",
-                        "description": "ストリームまたはスクリプトに渡す追加パラメータ（オプション）",
-                        "additionalProperties": {"type": "string"}
-                    },
-                    "working_directory": {
-                        "type": "string",
-                        "description": "作業ディレクトリ（オプション）"
-                    },
-                    "log_file": {
-                        "type": "string",
-                        "description": "ログファイルのパス（オプション）。指定すると-logオプションでログを出力します"
-                    }
-                },
-                "required": []
-            }
-        )
-    ]
-
-
-@app.call_tool()
-async def call_tool(name: str, arguments: Any) -> list[TextContent]:
-    """ツールを実行する"""
-
-    if name == "execute_clemb":
-        return await execute_clemb(arguments)
-    else:
-        raise ValueError(f"Unknown tool: {name}")
-
-
-async def execute_clemb(arguments: dict) -> list[TextContent]:
-    """clemb.exeを実行（ストリーム、スクリプト、またはその両方）"""
+@mcp.tool(
+    description=(
+        "SPSS Modeler の clemb.exe を実行します。"
+        "ストリームファイル、スクリプト、またはその両方を実行できます"
+    )
+)
+async def execute_clemb(
+    stream_file: str | None = None,
+    script: str | None = None,
+    script_file: str | None = None,
+    hostname: str | None = None,
+    port: int | None = None,
+    username: str | None = None,
+    password: str | None = None,
+    server_directory: str | None = None,
+    parameters: dict[str, str] | None = None,
+    working_directory: str | None = None,
+    log_file: str | None = None,
+) -> str:
+    """clemb.exe を実行（ストリーム、スクリプト、またはその両方）"""
     config = get_config()
+    if parameters is None:
+        parameters = {}
 
-    # パラメータ取得
-    stream_file = arguments.get("stream_file")
-    script = arguments.get("script")
-    script_file_path = arguments.get("script_file")
-    parameters = arguments.get("parameters", {})
-    log_file = arguments.get("log_file")
-
-    # working_directoryの決定
-    working_directory = arguments.get("working_directory")
-
-    # ローカル実行時かつstream_fileが指定されている場合、
-    # working_directoryが未指定ならstream_fileのディレクトリを使用
-    if not working_directory and stream_file and not arguments.get("hostname"):
+    # working_directory の解決
+    if not working_directory and stream_file and not hostname:
         if os.path.isabs(stream_file):
-            # 絶対パスの場合
             working_directory = os.path.dirname(stream_file)
         else:
-            # 相対パスの場合、絶対パス化してからディレクトリを取得
-            abs_stream_path = os.path.abspath(stream_file)
-            working_directory = os.path.dirname(abs_stream_path)
+            working_directory = os.path.dirname(os.path.abspath(stream_file))
 
-    # それでもNoneの場合はデフォルト値を使用
     if not working_directory:
         working_directory = config.default_working_directory
 
     # パラメータ検証
-    if not (stream_file or script or script_file_path):
-        return [TextContent(
-            type="text",
-            text="Error: At least one of 'stream_file', 'script', or 'script_file' must be provided"
-        )]
+    if not (stream_file or script or script_file):
+        return "Error: At least one of 'stream_file', 'script', or 'script_file' must be provided"
 
-    if script and script_file_path:
-        return [TextContent(
-            type="text",
-            text="Error: 'script' and 'script_file' cannot be specified at the same time"
-        )]
+    if script and script_file:
+        return "Error: 'script' and 'script_file' cannot be specified at the same time"
 
     # サーバー設定を取得
+    arguments = dict(
+        hostname=hostname, port=port, username=username,
+        password=password, server_directory=server_directory
+    )
     server_config = _get_server_config(arguments, config)
     hostname = server_config["hostname"]
     port = server_config["port"]
@@ -162,17 +83,11 @@ async def execute_clemb(arguments: dict) -> list[TextContent]:
     use_temp_file = False
     actual_script_file = None
 
-    # スクリプト処理
     if script:
         # インラインスクリプトの場合は一時ファイルを作成
-        import tempfile
         try:
-            if working_directory and os.path.exists(working_directory):
-                temp_dir = working_directory
-            else:
-                temp_dir = None
+            temp_dir = working_directory if (working_directory and os.path.exists(working_directory)) else None
 
-            # スクリプトの先頭にパラメータ定義を追加
             script_with_params = ""
             for key, value in parameters.items():
                 script_with_params += f'{key} = u"{value}"\n'
@@ -181,11 +96,8 @@ async def execute_clemb(arguments: dict) -> list[TextContent]:
             script_with_params += script
 
             temp_file = tempfile.NamedTemporaryFile(
-                mode='w',
-                suffix='.py',
-                delete=False,
-                encoding='utf-8',
-                dir=temp_dir
+                mode='w', suffix='.py', delete=False,
+                encoding='utf-8', dir=temp_dir
             )
             temp_file.write(script_with_params)
             temp_file.flush()
@@ -193,43 +105,23 @@ async def execute_clemb(arguments: dict) -> list[TextContent]:
             temp_file.close()
             use_temp_file = True
         except Exception as e:
-            return [TextContent(
-                type="text",
-                text=f"Error creating temporary script file: {str(e)}"
-            )]
-    elif script_file_path:
-        # スクリプトファイルの存在確認
-        if os.path.isabs(script_file_path):
-            check_path = script_file_path
-        else:
-            check_path = os.path.join(working_directory or os.getcwd(), script_file_path)
-
+            return f"Error creating temporary script file: {str(e)}"
+    elif script_file:
+        check_path = script_file if os.path.isabs(script_file) else os.path.join(working_directory or os.getcwd(), script_file)
         if not os.path.exists(check_path):
-            return [TextContent(
-                type="text",
-                text=f"Error: Script file not found: {script_file_path} (checked: {check_path})"
-            )]
+            return f"Error: Script file not found: {script_file} (checked: {check_path})"
+        actual_script_file = script_file
 
-        actual_script_file = script_file_path
-
-    # ストリームファイルのパス解決（ローカルモードの場合）
+    # ストリームファイルのパス解決（ローカルモード）
     if stream_file and not hostname:
-        def _resolve_local_path(file_path: str, working_dir: str | None) -> str:
-            if not os.path.isabs(file_path):
-                if working_dir:
-                    return os.path.abspath(os.path.join(working_dir, file_path))
-                else:
-                    return os.path.abspath(file_path)
-            return file_path
-
-        stream_file = _resolve_local_path(stream_file, working_directory)
+        if not os.path.isabs(stream_file):
+            stream_file = os.path.abspath(
+                os.path.join(working_directory, stream_file) if working_directory else stream_file
+            )
 
     try:
-        # clemb.exe を直接 subprocess で実行（スクリプトあり・なし共通）
-        # PowerShell経由だと chcp 等の差異で非同期問題が再発するため直接呼び出しに統一
         cmd = [config.clemb_path]
 
-        # サーバー接続パラメータ
         if hostname:
             cmd.extend(["-server", "-hostname", hostname])
             if port:
@@ -241,27 +133,19 @@ async def execute_clemb(arguments: dict) -> list[TextContent]:
             if server_directory:
                 cmd.extend(["-server_directory", server_directory])
 
-        # ストリームファイル
         if stream_file:
             cmd.extend(["-stream", stream_file])
 
-        # スクリプトファイル
         if actual_script_file:
             cmd.extend(["-script", actual_script_file])
         elif not stream_file:
-            return [TextContent(
-                type="text",
-                text="Error: 'stream_file' is required when script is not provided"
-            )]
+            return "Error: 'stream_file' is required when script is not provided"
 
-        # パラメータ
         for key, value in parameters.items():
             cmd.extend(["-P", f"{key}={value}"])
 
-        # 実行
         cmd.append("-execute")
 
-        # ログファイル
         if log_file:
             cmd.extend(["-log", log_file])
 
@@ -293,7 +177,6 @@ async def execute_clemb(arguments: dict) -> list[TextContent]:
         output += "\n=== STDERR ===\n"
         output += (result.stderr if result.stderr else "(empty)") + "\n"
 
-        # ログファイルの内容を追加
         if log_file:
             log_path = log_file if os.path.isabs(log_file) else os.path.join(working_directory or os.getcwd(), log_file)
             if os.path.exists(log_path):
@@ -309,25 +192,15 @@ async def execute_clemb(arguments: dict) -> list[TextContent]:
                 output += f"\n=== LOG FILE ({log_file}) ===\n"
                 output += "Log file not found\n"
 
-        return [TextContent(type="text", text=output)]
+        return output
 
     except subprocess.TimeoutExpired:
-        return [TextContent(
-            type="text",
-            text="Error: clemb.exe execution timed out after 5 minutes"
-        )]
+        return "Error: clemb.exe execution timed out after 5 minutes"
     except FileNotFoundError:
-        return [TextContent(
-            type="text",
-            text=f"Error: clemb.exe not found at {config.clemb_path}"
-        )]
+        return f"Error: clemb.exe not found at {config.clemb_path}"
     except Exception as e:
-        return [TextContent(
-            type="text",
-            text=f"Error executing clemb.exe: {str(e)}"
-        )]
+        return f"Error executing clemb.exe: {str(e)}"
     finally:
-        # 一時ファイルを削除
         if use_temp_file and actual_script_file:
             try:
                 if os.path.exists(actual_script_file):
@@ -336,18 +209,12 @@ async def execute_clemb(arguments: dict) -> list[TextContent]:
                 pass
 
 
-async def main():
+def main():
     """サーバーを起動"""
-    from mcp.server.stdio import stdio_server
+    mcp.run()
 
-    async with stdio_server() as (read_stream, write_stream):
-        await app.run(
-            read_stream,
-            write_stream,
-            app.create_initialization_options()
-        )
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
 
 # Made with Bob
