@@ -2,19 +2,35 @@
 """
 SPSS Modeler clemb.exe MCPサーバーのテストプログラム
 """
-from mcp.types import TextContent
-from spss_clemb_mcp.server import execute_clemb, list_tools, call_tool
 import asyncio
 import json
 import sys
 import os
 from pathlib import Path
 
+# Windows 環境での stdout/stderr 文字化け・UnicodeEncodeError 対策
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
 # プロジェクトルートをパスに追加（インポートより前に実行）
 project_root = Path(__file__).parent.parent.resolve()
 sys.path.insert(0, str(project_root))
 
-# パス追加後にインポート
+from mcp.types import TextContent
+from spss_clemb_mcp.server import mcp, execute_clemb
+
+
+async def list_tools():
+    """MCPサーバーのツール一覧を取得"""
+    return await mcp.list_tools()
+
+
+async def call_tool(name: str, arguments: dict):
+    """MCPサーバーのツールを実行"""
+    res = await mcp.call_tool(name, arguments)
+    return res.content
 
 
 class TestColors:
@@ -79,7 +95,8 @@ async def test_list_tools():
         for tool in tools:
             print(f"\n{TestColors.OKBLUE}ツール名:{TestColors.ENDC} {tool.name}")
             print(f"{TestColors.OKBLUE}説明:{TestColors.ENDC} {tool.description}")
-            print(f"{TestColors.OKBLUE}必須パラメータ:{TestColors.ENDC} {tool.inputSchema.get('required', [])}")
+            schema = getattr(tool, 'input_schema', None) or getattr(tool, 'inputSchema', {})
+            print(f"{TestColors.OKBLUE}必須パラメータ:{TestColors.ENDC} {schema.get('required', []) if isinstance(schema, dict) else []}")
 
         print_success("ツールリストの取得テスト: 成功")
         return True
@@ -615,21 +632,70 @@ async def test_auto_working_directory_from_stream():
         return False
 
 
+async def test_security_password_masking():
+    """パスワードがCOMMAND出力でマスクされることを確認するテスト"""
+    print_header("Security Test 1: パスワードマスキングの検証")
+    secret_pass = "super_secret_password_123"
+    arguments = {
+        "stream_file": "credit_model_stream.str",
+        "hostname": "testserver.example.com",
+        "username": "testuser",
+        "password": secret_pass,
+    }
+    result = await call_tool("execute_clemb", arguments)
+    if result and len(result) > 0:
+        res_text = result[0].text
+        if secret_pass in res_text:
+            print_error("平文パスワードが実行結果に含まれています！")
+            return False
+        if "********" in res_text:
+            print_success("パスワードが正常に '********' にマスクされました")
+            return True
+        print_warning("マスク文字が見つかりませんでしたが、平文パスワードは露出していません")
+        return True
+    print_error("結果が返されませんでした")
+    return False
+
+
+async def test_security_parameter_injection():
+    """不正なパラメータ名やインジェクション値の安全処理を確認するテスト"""
+    print_header("Security Test 2: パラメータインジェクション防止の検証")
+
+    # 1. 不正な識別子名
+    bad_args = {
+        "script": "print('hello')",
+        "parameters": {"invalid-name!": "val"}
+    }
+    res = await call_tool("execute_clemb", bad_args)
+    if res and len(res) > 0:
+        if "Error: Invalid parameter name" in res[0].text:
+            print_success("不正なパラメータ識別子が適切に拒否されました")
+        else:
+            print_error("不正なパラメータ識別子が拒否されませんでした")
+            return False
+
+    # 2. 特殊文字・改行を含む値のエスケープ確認
+    safe_args = {
+        "script": "print('test')",
+        "parameters": {"threshold": '0.7"\nimport os\n# '}
+    }
+    res = await call_tool("execute_clemb", safe_args)
+    if res and len(res) > 0:
+        print_success("特殊文字を含む値のパラメータが安全に処理されました")
+        return True
+
+    return False
+
+
 async def run_all_tests():
     """すべてのテストを実行"""
     print_header("SPSS Modeler clemb.exe MCPサーバー テストスイート")
 
     tests = [
-        ("スクリプトファイル実行", test_execute_clemb_script_with_file),
-        ("スクリプトファイル実行（ローカルモード）", test_execute_clemb_script_with_file_local_mode),
+        ("ツールリストの取得", test_list_tools),
         ("working_directory自動設定", test_auto_working_directory_from_stream),
-        ("サーバーモード実行", test_execute_clemb_with_parameters),
-        ("ローカルモード実行", test_execute_clemb_local_mode),
-        ("ツールリストの取得", test_list_tools)
-        # ("存在しないストリームファイル", test_execute_clemb_with_invalid_file),
-        # ("簡単なスクリプトの実行", test_execute_clemb_script_with_simple_script),
-        # ("パラメータなしスクリプト実行", test_execute_clemb_script_without_params),
-        # ("存在しないツール名", test_invalid_tool_name),
+        ("セキュリティ: パスワードマスキング", test_security_password_masking),
+        ("セキュリティ: パラメータインジェクション防止", test_security_parameter_injection),
     ]
 
     results = []

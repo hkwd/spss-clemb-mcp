@@ -5,6 +5,7 @@ SPSS Modeler clemb.exe を実行する MCP サーバー (mcp v2 / FastMCP)
 import asyncio
 import subprocess
 import functools
+import json
 import os
 import tempfile
 from typing import Any
@@ -13,6 +14,21 @@ from mcp.server.mcpserver import MCPServer as FastMCP
 from .config import get_config
 
 mcp = FastMCP("spss-modeler-clemb")
+
+
+def _mask_cmd(cmd: list[str]) -> list[str]:
+    """コマンドライン引数リストからパスワードをマスクするヘルパー関数"""
+    masked = []
+    skip_mask = False
+    for c in cmd:
+        if skip_mask:
+            masked.append("********")
+            skip_mask = False
+        else:
+            masked.append(c)
+            if c == "-password":
+                skip_mask = True
+    return masked
 
 
 def _get_server_config(arguments: dict, config) -> dict:
@@ -90,7 +106,10 @@ async def execute_clemb(
 
             script_with_params = ""
             for key, value in parameters.items():
-                script_with_params += f'{key} = u"{value}"\n'
+                if not key.isidentifier():
+                    return f"Error: Invalid parameter name '{key}'. Must be a valid identifier."
+                escaped_val = json.dumps(str(value), ensure_ascii=False)
+                script_with_params += f"{key} = u{escaped_val}\n"
             if script_with_params:
                 script_with_params += "\n"
             script_with_params += script
@@ -169,7 +188,8 @@ async def execute_clemb(
             )
         )
 
-        cmd_str = " ".join(f'"{c}"' if " " in c else c for c in cmd)
+        masked_cmd = _mask_cmd(cmd)
+        cmd_str = " ".join(f'"{c}"' if " " in c else c for c in masked_cmd)
         output = f"Exit Code: {result.returncode}\n\n"
         output += f"=== COMMAND ===\n{cmd_str}\n\n"
         output += "=== STDOUT ===\n"

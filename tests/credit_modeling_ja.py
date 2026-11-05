@@ -1,10 +1,12 @@
 # SPSS Modeler Script for Credit Prediction Model
+import os
+
+# Resolve paths dynamically
+base_dir = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else os.getcwd()
+input_file = os.path.join(base_dir, "tree_credit_ja.csv")
 
 # Create a new stream
 stream = modeler.script.stream()
-
-# Define input file path
-input_file = u"C:\\_onedrive\\OneDrive - IBM\\01code\\2026\\260226clembmcp\\spss-clemb-mcp\\tests\\tree_credit_ja.csv"
 
 # Create Variable File node (CSV input)
 varfilenode = stream.createAt("variablefile", u"信用データ", 100, 100)
@@ -81,7 +83,7 @@ if model_nugget is not None:
     stream.link(model_nugget, tablenode)
 
 # Save the stream
-output_stream_path = u"C:\\_onedrive\\OneDrive - IBM\\01code\\2026\\260226clembmcp\\spss-clemb-mcp\\tests\\credit_model_stream.str"
+output_stream_path = os.path.join(base_dir, "credit_model_stream.str")
 session = modeler.script.session()
 taskrunner = session.getTaskRunner()
 taskrunner.saveStreamToFile(stream, output_stream_path)
