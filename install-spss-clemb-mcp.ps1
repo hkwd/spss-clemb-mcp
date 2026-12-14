@@ -11,8 +11,21 @@ $McpJson    = "$env:USERPROFILE\.bob\settings\mcp.json"
 # Workspace config alternative:
 # $McpJson  = ".bob\mcp.json"
 
-# clemb.exe default path (SPSS Modeler 19.0)
-$ClembPath  = "C:\Program Files\IBM\SPSS\Modeler\19.0\bin\clemb.exe"
+$ZipUrl     = "https://github.com/hkwd/spss-clemb-mcp/archive/refs/heads/main.zip"
+
+# clemb.exe: $env:SPSS_MODELER_CLEMB_PATH if set, otherwise the newest installed
+# Program Files\IBM\SPSS\Modeler\<version>\bin\clemb.exe, otherwise the 19.0 default path
+$ClembPath  = $env:SPSS_MODELER_CLEMB_PATH
+if (-not $ClembPath) {
+    $ClembPath = @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)}) |
+        Where-Object { $_ } | Select-Object -Unique |
+        ForEach-Object { Join-Path $_ "IBM\SPSS\Modeler" } | Where-Object { Test-Path $_ } |
+        ForEach-Object { Get-ChildItem $_ -Directory } |
+        Sort-Object { $v = $null; if ([version]::TryParse($_.Name, [ref]$v)) { $v } else { [version]"0.0" } } -Descending |
+        ForEach-Object { Join-Path $_.FullName "bin\clemb.exe" } | Where-Object { Test-Path $_ } |
+        Select-Object -First 1
+}
+if (-not $ClembPath) { $ClembPath = "C:\Program Files\IBM\SPSS\Modeler\19.0\bin\clemb.exe" }
 # ------------
 
 function Write-Step([string]$msg) {
@@ -49,11 +62,11 @@ if ($major -lt 3 -or ($major -eq 3 -and $minor -lt 10)) {
     Abort "Python 3.10+ required. Current: $pyVerNum"
 }
 
-try {
-    $gitVer = git --version 2>&1
-    Write-Host "  Git: $gitVer" -ForegroundColor Green
-} catch {
-    Abort "Git not found. Install from https://git-scm.com/downloads"
+$HasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
+if ($HasGit) {
+    Write-Host "  Git: $(git --version)" -ForegroundColor Green
+} else {
+    Write-Host "  Git: not found - the repository will be downloaded as a zip archive" -ForegroundColor Yellow
 }
 
 # clemb.exe check (warning only - not fatal)
@@ -61,21 +74,39 @@ if (Test-Path $ClembPath) {
     Write-Host "  clemb.exe: found at $ClembPath" -ForegroundColor Green
 } else {
     Write-Host "  [WARN] clemb.exe not found at: $ClembPath" -ForegroundColor Yellow
-    Write-Host "         SPSS Modeler 19.0 must be installed before using this MCP server." -ForegroundColor Yellow
-    Write-Host "         You can still proceed and set the path later in config.json." -ForegroundColor Yellow
+    Write-Host "         SPSS Modeler must be installed before using this MCP server." -ForegroundColor Yellow
+    Write-Host "         You can still proceed and set the path later in config.json" -ForegroundColor Yellow
+    Write-Host "         (or set SPSS_MODELER_CLEMB_PATH before running this script)." -ForegroundColor Yellow
 }
 
-# -- 2. Clone repository --
-Write-Step "Cloning repository to: $InstallDir"
+# -- 2. Get the source (git clone/pull, or zip download when git is not available) --
+Write-Step "Getting the source into: $InstallDir"
 
-if (Test-Path $InstallDir) {
-    Write-Host "  Found existing folder. Running git pull..."
+if (Test-Path (Join-Path $InstallDir ".git")) {
+    if (-not $HasGit) { Abort "$InstallDir is a git clone but git is not installed. Install git, or delete the folder and re-run." }
+    Write-Host "  Found existing clone. Running git pull..."
     Push-Location $InstallDir
     git pull
     Pop-Location
-} else {
+} elseif ($HasGit -and -not (Test-Path $InstallDir)) {
     New-Item -ItemType Directory -Force -Path (Split-Path $InstallDir) | Out-Null
     git clone $RepoUrl $InstallDir
+} else {
+    # zip: download, extract, copy over; an existing config.json is kept
+    $tmp = Join-Path $env:TEMP ("spss-clemb-mcp-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Write-Host "  Downloading $ZipUrl"
+        Invoke-WebRequest -Uri $ZipUrl -OutFile (Join-Path $tmp "src.zip") -UseBasicParsing
+        Expand-Archive -Path (Join-Path $tmp "src.zip") -DestinationPath $tmp -Force
+        $inner = Get-ChildItem $tmp -Directory | Select-Object -First 1
+        New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+        Get-ChildItem $inner.FullName -Force | Where-Object { $_.Name -ne "config.json" } |
+            Copy-Item -Destination $InstallDir -Recurse -Force
+    } finally {
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 Write-Host "  Done: $InstallDir" -ForegroundColor Green
 
@@ -83,6 +114,7 @@ Write-Host "  Done: $InstallDir" -ForegroundColor Green
 Write-Step "Installing Python dependencies..."
 Push-Location $InstallDir
 python -m pip install -e . --quiet
+if ($LASTEXITCODE -ne 0) { Pop-Location; Abort "pip install failed (exit $LASTEXITCODE)" }
 Write-Host "  pip install complete" -ForegroundColor Green
 Pop-Location
 
@@ -93,20 +125,19 @@ $configExample = "$InstallDir\config.example.json"
 
 if (Test-Path $configDest) {
     Write-Host "  config.json already exists. Skipping." -ForegroundColor Yellow
-} elseif (Test-Path $configExample) {
-    Copy-Item $configExample $configDest
-    $configContent = Get-Content $configDest -Raw -Encoding UTF8
-    $clembEscaped  = $ClembPath -replace "\\", "\\\\"
-    $configContent = $configContent -replace '"clemb_path":\s*"[^"]*"', "`"clemb_path`": `"$clembEscaped`""
-    [System.IO.File]::WriteAllText($configDest, $configContent, [System.Text.UTF8Encoding]::new($false))
+} else {
+    # Build the JSON with ConvertTo-Json so the path is escaped exactly once
+    # (a regex replacement with "\\\\" wrote C:\\\\Program Files\\\\... = doubled backslashes after parsing)
+    if (Test-Path $configExample) {
+        $cfg = Get-Content $configExample -Raw -Encoding UTF8 | ConvertFrom-Json
+    } else {
+        Write-Host "  config.example.json not found. Creating minimal config.json..." -ForegroundColor Yellow
+        $cfg = [PSCustomObject]@{}
+    }
+    $cfg | Add-Member -MemberType NoteProperty -Name "clemb_path" -Value $ClembPath -Force
+    [System.IO.File]::WriteAllText($configDest, ($cfg | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
     Write-Host "  Created config.json (clemb_path set to: $ClembPath)" -ForegroundColor Green
     Write-Host "  Edit $configDest to configure server connection if needed." -ForegroundColor Cyan
-} else {
-    Write-Host "  config.example.json not found. Creating minimal config.json..." -ForegroundColor Yellow
-    $clembEscaped = $ClembPath -replace "\\", "\\\\"
-    $minimalConfig = "{`n  `"clemb_path`": `"$clembEscaped`"`n}`n"
-    [System.IO.File]::WriteAllText($configDest, $minimalConfig, [System.Text.UTF8Encoding]::new($false))
-    Write-Host "  Created minimal config.json" -ForegroundColor Green
 }
 
 # -- 5. Register in mcp.json --

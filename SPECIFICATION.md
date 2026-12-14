@@ -444,7 +444,7 @@ print(f'Stream has {len(nodes)} nodes')
 
 ### 9.3 タイムアウトエラー
 
-**エラー**: `Error: clemb.exe execution timed out after 5 minutes`
+**エラー**: `Error: clemb.exe execution timed out after <timeout> seconds`（`defaults.timeout`、既定 300 秒）
 
 **解決策**:
 1. 処理を最適化して実行時間を短縮

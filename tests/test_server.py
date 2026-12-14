@@ -674,16 +674,56 @@ async def test_security_parameter_injection():
             print_error("不正なパラメータ識別子が拒否されませんでした")
             return False
 
-    # 2. 特殊文字・改行を含む値のエスケープ確認
-    safe_args = {
-        "script": "print('test')",
-        "parameters": {"threshold": '0.7"\nimport os\n# '}
-    }
-    res = await call_tool("execute_clemb", safe_args)
-    if res and len(res) > 0:
-        print_success("特殊文字を含む値のパラメータが安全に処理されました")
-        return True
+    # 2. 改行・二重引用符を含む値は拒否されること
+    #    (値は clemb.exe のコマンドライン -P key=value にも渡り、改行で引数の区切りが崩れるため)
+    for bad_value in ('0.7"\nimport os\n# ', 'a\r\nb', 'say "hi"'):
+        res = await call_tool("execute_clemb", {"script": "print('test')", "parameters": {"threshold": bad_value}})
+        if not (res and len(res) > 0 and "Error: Invalid value for parameter" in res[0].text):
+            print_error(f"不正な値が拒否されませんでした: {bad_value!r}")
+            return False
+    print_success("改行・二重引用符を含む値が適切に拒否されました")
 
+    # 3. 空白・日本語・バックスラッシュを含む普通の値は拒否されないこと（検証段階を通過すること）
+    res = await call_tool("execute_clemb", {
+        "script": "print('test')",
+        "parameters": {"input_file": "C:\\data\\日本語 file.csv"},
+    })
+    if res and len(res) > 0 and "Error: Invalid" in res[0].text:
+        print_error("正常な値が誤って拒否されました")
+        return False
+    print_success("空白・日本語・バックスラッシュを含む値は受け付けられました")
+    return True
+
+
+async def test_find_installed_clemb():
+    """clemb.exe の自動検出（バージョンごとに異なるパス）を確認するテスト"""
+    print_header("Config Test: clemb.exe の自動検出")
+    import tempfile
+    from spss_clemb_mcp import config as cfg
+
+    saved = {k: os.environ.get(k) for k in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")}
+    with tempfile.TemporaryDirectory() as root:
+        for ver in ("18.4", "18.5", "19.0", "not-a-version"):
+            d = Path(root) / "IBM" / "SPSS" / "Modeler" / ver / "bin"
+            d.mkdir(parents=True)
+            if ver != "19.0":            # 19.0 フォルダはあるが clemb.exe は無い
+                (d / "clemb.exe").write_bytes(b"")
+        try:
+            os.environ["ProgramW6432"] = root
+            os.environ["ProgramFiles"] = root
+            os.environ.pop("ProgramFiles(x86)", None)
+            found = cfg.find_installed_clemb()
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    expected = str(Path(root) / "IBM" / "SPSS" / "Modeler" / "18.5" / "bin" / "clemb.exe")
+    if found == expected:
+        print_success(f"clemb.exe のある最新バージョン (18.5) が選ばれました: {found}")
+        return True
+    print_error(f"期待: {expected} / 実際: {found}")
     return False
 
 
@@ -696,6 +736,7 @@ async def run_all_tests():
         ("working_directory自動設定", test_auto_working_directory_from_stream),
         ("セキュリティ: パスワードマスキング", test_security_password_masking),
         ("セキュリティ: パラメータインジェクション防止", test_security_parameter_injection),
+        ("設定: clemb.exe の自動検出", test_find_installed_clemb),
     ]
 
     results = []

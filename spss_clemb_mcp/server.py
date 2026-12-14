@@ -83,6 +83,15 @@ async def execute_clemb(
     if script and script_file:
         return "Error: 'script' and 'script_file' cannot be specified at the same time"
 
+    # parameters は clemb.exe のコマンドライン (-P key=value) にも渡るため、
+    # 名前は識別子に限定し、値は改行・二重引用符を拒否する
+    # (Windows のコマンドライン引数の区切りが崩れるのを防ぐ)
+    for key, value in parameters.items():
+        if not str(key).isidentifier():
+            return f"Error: Invalid parameter name '{key}'. Must be a valid identifier."
+        if any(ch in str(value) for ch in ('\r', '\n', '\x00', '"')):
+            return f"Error: Invalid value for parameter '{key}'. Newlines, NUL and double quotes are not allowed."
+
     # サーバー設定を取得
     arguments = dict(
         hostname=hostname, port=port, username=username,
@@ -106,8 +115,6 @@ async def execute_clemb(
 
             script_with_params = ""
             for key, value in parameters.items():
-                if not key.isidentifier():
-                    return f"Error: Invalid parameter name '{key}'. Must be a valid identifier."
                 escaped_val = json.dumps(str(value), ensure_ascii=False)
                 script_with_params += f"{key} = u{escaped_val}\n"
             if script_with_params:
@@ -215,7 +222,7 @@ async def execute_clemb(
         return output
 
     except subprocess.TimeoutExpired:
-        return "Error: clemb.exe execution timed out after 5 minutes"
+        return f"Error: clemb.exe execution timed out after {config.default_timeout} seconds"
     except FileNotFoundError:
         return f"Error: clemb.exe not found at {config.clemb_path}"
     except Exception as e:

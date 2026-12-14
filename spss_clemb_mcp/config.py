@@ -8,11 +8,47 @@ from typing import Optional, Dict, Any
 from pathlib import Path
 
 
+DEFAULT_CLEMB_PATH = r"C:\Program Files\IBM\SPSS\Modeler\19.0\bin\clemb.exe"
+
+
+def find_installed_clemb() -> Optional[str]:
+    """インストール済みの SPSS Modeler から clemb.exe を探す（最新バージョン優先）
+
+    Program Files\\IBM\\SPSS\\Modeler\\<version>\\bin\\clemb.exe を走査する。
+    バージョン番号はフォルダ名 (例: 18.6, 19.0) から判定する。
+    """
+    roots = []
+    for var in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        v = os.environ.get(var)
+        if v and v not in roots:
+            roots.append(v)
+
+    def version_key(p: Path):
+        try:
+            return tuple(int(x) for x in p.name.split("."))
+        except ValueError:
+            return (-1,)
+
+    for root in roots:
+        base = Path(root) / "IBM" / "SPSS" / "Modeler"
+        try:
+            versions = sorted((d for d in base.iterdir() if d.is_dir()), key=version_key, reverse=True)
+        except OSError:
+            continue
+        for d in versions:
+            exe = d / "bin" / "clemb.exe"
+            if exe.is_file():
+                return str(exe)
+    return None
+
+
 class Config:
     """設定管理クラス"""
 
     def __init__(self):
-        self.clemb_path: str = r"C:\Program Files\IBM\SPSS\Modeler\19.0\bin\clemb.exe"
+        # 既定値: インストール済みの最新 Modeler。見つからなければ 19.0 の標準パス。
+        # config.json の clemb_path と環境変数 SPSS_MODELER_CLEMB_PATH がこれより優先される。
+        self.clemb_path: str = find_installed_clemb() or DEFAULT_CLEMB_PATH
         self.server_hostname: Optional[str] = None
         self.server_port: Optional[int] = None
         self.server_username: Optional[str] = None
