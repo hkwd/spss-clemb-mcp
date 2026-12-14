@@ -17,6 +17,8 @@ ENV/
 
 # Configuration with credentials
 config.json
+config.*.json
+!config.example.json
 .env
 
 # Log files and test outputs
@@ -32,3 +34,13 @@ spss-clemb-mcp-stderr.txt
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local working files (formerly .copyignore of the dev folder)
+*.gm
+*.str-
+tests/*.str-
+tests/bkp/
+tests/テストプロンプト.txt
+test2/
+QIITA_ARTICLE.md
+clem_batch.log
